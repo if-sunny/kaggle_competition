@@ -28,7 +28,7 @@ conda run --no-capture-output -n cifar10_env python -u main.py
 | CatBoost | 0.40196 | 0.42002 |
 | 等权融合 | 0.39420 | 0.42377 |
 
-融合模型在两个窗口合并后的 RMSLE 最低，单个窗口的最优模型各不相同。
+合并两个窗口后，融合模型的 RMSLE 为 0.40925，低于同星期基线的 0.49872。单个窗口的最优模型各不相同。
 
 首次检查流程可以用一个回测窗口和较少的迭代次数。两段正式回测用于比较模型。
 
@@ -37,6 +37,12 @@ conda run --no-capture-output -n cifar10_env python -u main.py --history-days 12
 ```
 
 如果某个单模型在两段回测中表现更稳，可用 `--model lgbm` 或 `--model catboost` 单独生成提交。参数 `--folds 0` 可在模型确定后跳过回测；`--validate-only` 仅生成验证结果。
+
+已有回测结果时，以下命令只重训融合模型并更新提交文件：
+
+```powershell
+conda run --no-capture-output -n cifar10_env python -u main.py --folds 0
+```
 
 ## 模型与实验
 
