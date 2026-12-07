@@ -1,0 +1,9 @@
+/data/
+/outputs*/
+/.vscode/
+/.env
+/.venv/
+/kaggle.json
+/.kaggle/
+__pycache__/
+.ipynb_checkpoints/
