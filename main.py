@@ -35,7 +35,56 @@ def read_inputs(directory):
     return train, test, stores, oil, holidays, sample
 
 
-def build_features(train, future, stores, oil, holidays):
+def repair_promotion_schedule(rows, dates, cutoff):
+    """Repair suspect forecast-period promotions using only known schedules."""
+    stores = rows.index.get_level_values("store_nbr").unique()
+    families = rows.index.get_level_values("family").unique()
+    columns = pd.MultiIndex.from_product([stores, families], names=KEYS)
+    values = rows.onpromotion.unstack(KEYS).reindex(index=dates, columns=columns)
+    raw = values.to_numpy(dtype=np.float32).reshape(len(dates), len(stores), len(families))
+    observed_days = np.isfinite(raw).all(axis=(1, 2))
+    totals = np.nansum(raw, axis=(1, 2))
+    spread = np.log1p(raw[observed_days]).std(axis=1).mean(axis=1)
+    daily_spread = np.full(len(dates), np.nan, dtype=np.float32)
+    daily_spread[observed_days] = spread
+    store_active = np.nansum(raw, axis=2) > 0
+    repaired = raw.copy()
+
+    for day in range(cutoff + 1, len(dates)):
+        if not observed_days[day]:
+            continue
+        history = day - 7 * np.arange(1, 9)
+        history = history[history >= 0]
+        history = history[observed_days[history]]
+        whole_day = False
+        if len(history) >= 4:
+            typical_total = np.median(totals[history])
+            typical_spread = np.median(daily_spread[history])
+            whole_day = (typical_total > 0 and totals[day] > 1.45 * typical_total
+                         and daily_spread[day] < 0.65 * typical_spread)
+
+        flagged = np.full(len(stores), whole_day, dtype=bool)
+        if not whole_day and day + 1 < len(dates) and observed_days[day - 1] and observed_days[day + 1]:
+            inactive = ~store_active[day]
+            if 0 < inactive.sum() <= 4 and len(stores) >= 10:
+                flagged = inactive & store_active[day - 1] & store_active[day + 1]
+        neighbors = day + np.array([-14, -7, 7, 14])
+        neighbors = neighbors[(neighbors >= 0) & (neighbors < len(dates))]
+        neighbors = neighbors[observed_days[neighbors]]
+        if flagged.any() and len(neighbors):
+            repaired[day, flagged] = np.median(raw[neighbors][:, flagged, :], axis=0)
+            print(f"Promotion repair {dates[day].date()}: {flagged.sum()} stores "
+                  f"({'chain-wide' if whole_day else 'isolated blank'})", flush=True)
+
+    day_index = dates.get_indexer(rows.index.get_level_values("date"))
+    series_index = columns.get_indexer(rows.index.droplevel("date"))
+    return repaired.reshape(len(dates), len(columns))[day_index, series_index]
+
+
+def build_features(
+    train, future, stores, oil, holidays, origin_features=False, transactions=None,
+    rossmann_features=False, retail_context=False, repair_promotions=False,
+):
     horizon = (future.date.max() - train.date.max()).days
     if not 1 <= horizon <= 16 or future.date.min() != train.date.max() + pd.Timedelta(days=1):
         raise ValueError("Forecast dates must immediately follow training and span at most 16 days.")
@@ -47,6 +96,8 @@ def build_features(train, future, stores, oil, holidays):
     dates = pd.date_range(rows.index.levels[0].min(), rows.index.levels[0].max())
     if len(dates) < 365:
         raise ValueError("At least a year of history is needed.")
+    if repair_promotions:
+        rows["onpromotion"] = repair_promotion_schedule(rows, dates, dates.get_loc(train.date.max()))
     # Calendar reindexing keeps lag 21 equal to 21 days even across missing dates.
     history = np.log1p(rows.sales.unstack(KEYS)).reindex(dates).astype("float32")
     times = dates.get_indexer(rows.index.get_level_values("date"))
@@ -70,6 +121,120 @@ def build_features(train, future, stores, oil, holidays):
         prior = prior.fillna(history.shift(21 + lag))
     same_weekday = sum(history.shift(lag).fillna(prior) for lag in (21, 28, 35, 42)) / 4
     add("weekday_baseline", same_weekday.fillna(available.rolling(28, min_periods=1).mean()))
+
+    if origin_features:
+        cutoff = dates.get_loc(train.date.max())
+        # Consecutive 16-day blocks end at the cutoff. Every row in a block
+        # uses the same origin, including the rows in the actual test block.
+        lead = (times - cutoff - 1) % 16 + 1
+        origin = times - lead
+        valid_origin = origin >= 0
+        safe_origin = np.maximum(origin, 0)
+
+        def add_at_origin(name, wide):
+            values = wide.to_numpy(dtype=np.float32, copy=False)[safe_origin, series]
+            values[~valid_origin] = np.nan
+            features[name] = values
+
+        features["horizon"] = lead.astype("int8")
+        for lag in (0, 1, 2, 6, 13):
+            add_at_origin(f"origin_lag_{lag}", history.shift(lag))
+        for window in (3, 7, 14, 28, 56):
+            add_at_origin(f"origin_mean_{window}", history.rolling(window, min_periods=1).mean())
+        zero_days = history.eq(0).where(history.notna())
+        add_at_origin("origin_zero_share_56", zero_days.rolling(56, min_periods=1).mean())
+        # For each target weekday, start with the nearest occurrence observable
+        # by the cutoff. E.g. lead 1 uses lag 7, while lead 16 uses lag 21.
+        weekday_lag = ((lead + 6) // 7) * 7
+        oldest = times - weekday_lag - 21
+        weekday_stats = np.zeros((4, len(times)), dtype=np.float32)
+        source = history.to_numpy(copy=False)
+        for index in range(4):
+            weekday_stats[index] = source[np.maximum(times - weekday_lag - 7 * index, 0), series]
+        nearest = weekday_stats[0].copy()
+        nearest[times < weekday_lag] = np.nan
+        features["origin_same_weekday"] = nearest
+        weekday_stats = np.where(np.isfinite(weekday_stats), weekday_stats, nearest)
+        weekday_mean = weekday_stats.mean(axis=0)
+        weekday_mean[oldest < 0] = np.nan
+        features["origin_same_weekday_mean"] = weekday_mean
+
+        if transactions is not None:
+            # Store transactions for the forecast dates are unavailable. Look
+            # up only values and summaries ending at the forecast origin.
+            store_ids = rows.index.get_level_values("store_nbr")
+            counts = transactions.pivot(index="date", columns="store_nbr", values="transactions")
+            counts = np.log1p(counts.reindex(index=dates, columns=store_ids.unique()))
+            store_index = counts.columns.get_indexer(store_ids)
+            mean_7 = counts.rolling(7, min_periods=3).mean()
+            mean_28 = counts.rolling(28, min_periods=7).mean()
+            traffic = {
+                "transactions_last": counts,
+                "transactions_mean_7": mean_7,
+                "transactions_trend": mean_7 - mean_28,
+            }
+            for name, values in traffic.items():
+                observed = values.to_numpy(dtype=np.float32)[safe_origin, store_index]
+                observed[~valid_origin] = np.nan
+                features[name] = observed
+            features["origin_sales_trend"] = features["origin_mean_7"] - features["origin_mean_28"]
+            annual_phase = rows.index.get_level_values("date").dayofyear.to_numpy() * (2 * np.pi / 365.25)
+            for harmonic in (1, 2, 3):
+                features[f"annual_sin_{harmonic}"] = np.sin(harmonic * annual_phase).astype("float32")
+                features[f"annual_cos_{harmonic}"] = np.cos(harmonic * annual_phase).astype("float32")
+
+        if retail_context:
+            store_sales = history.T.groupby(level="store_nbr").max().T
+            opened = store_sales.gt(0).where(store_sales.notna())
+            store_index = opened.columns.get_indexer(rows.index.get_level_values("store_nbr"))
+            family_index = history.columns.get_level_values("store_nbr")
+            open_by_series = opened.reindex(columns=family_index).to_numpy(dtype=np.float32)
+            demand = history.where(open_by_series == 1)
+            by_family = demand.T.groupby(level="family").mean().T
+            category_index = by_family.columns.get_indexer(rows.index.get_level_values("family"))
+
+            summaries = {
+                "store_activity_28": (opened, store_index, 28),
+                "store_activity_84": (opened, store_index, 84),
+                "family_active_store_sales_7": (by_family, category_index, 7),
+                "family_active_store_sales_28": (by_family, category_index, 28),
+            }
+            for name, (values, indices, window) in summaries.items():
+                rolling = values.rolling(window, min_periods=1).mean().to_numpy(dtype=np.float32)
+                observed = rolling[safe_origin, indices]
+                observed[~valid_origin] = np.nan
+                features[name] = observed
+            add_at_origin("series_sales_when_store_active", demand.rolling(28, min_periods=1).mean())
+            active_sales = demand.gt(0).where(demand.notna())
+            add_at_origin("series_positive_share_when_store_active", active_sales.rolling(28, min_periods=1).mean())
+
+        if rossmann_features:
+            promotions = rows.onpromotion.unstack(KEYS).reindex(index=dates, columns=history.columns)
+            promo = promotions.to_numpy(dtype=np.float32, copy=False)
+            target_promo = promo[times, series] > 0
+            matched_sum = np.zeros(len(rows), dtype=np.float32)
+            matched_days = np.zeros(len(rows), dtype=np.int8)
+            for lag in range(7, 57, 7):
+                indices = np.maximum(times - lag, 0)
+                past_sales = source[indices, series]
+                past_promo = promo[indices, series]
+                eligible = (
+                    (lag >= lead) & (times >= lag) & np.isfinite(past_sales)
+                    & np.isfinite(past_promo) & ((past_promo > 0) == target_promo)
+                )
+                matched_sum += np.where(eligible, past_sales, 0)
+                matched_days += eligible
+            # Shrink sparse matches toward the weekday-only average.
+            features["promo_weekday_sales"] = (matched_sum + 2 * weekday_mean) / (matched_days + 2)
+            features["promo_weekday_matches"] = matched_days
+            for offset in (-1, 1):
+                neighbors = np.clip(times + offset, 0, len(dates) - 1)
+                values = promo[neighbors, series].copy()
+                unavailable = (
+                    (lead + offset > 16) | (times + offset < 0) | (times + offset >= len(dates))
+                )
+                values[unavailable] = np.nan
+                features[f"promo_offset_{offset:+d}"] = values
 
     rows = pd.concat([rows, pd.DataFrame(features, index=rows.index)], axis=1).reset_index()
     del history, features, available, prior, same_weekday
@@ -115,7 +280,14 @@ def rmsle(actual, predicted_log):
 
 
 def forecasts(train, future, auxiliary, args):
-    rows = build_features(train, future, *auxiliary)
+    stores, oil, holidays, transactions = auxiliary
+    rows = build_features(
+        train, future, stores, oil, holidays,
+        origin_features=args.origin_features, transactions=transactions,
+        rossmann_features=args.rossmann_features and not args.no_promo,
+        retail_context=args.retail_context,
+        repair_promotions=args.repair_promotions,
+    )
     first_day = train.date.max() - pd.Timedelta(days=args.history_days - 1)
     train_mask = rows.sales.notna() & rows.date.ge(first_day) & rows.date.ge(rows.date.min() + pd.Timedelta(days=84))
     future_mask = rows.date.gt(train.date.max())
@@ -132,16 +304,33 @@ def forecasts(train, future, auxiliary, args):
         raise ValueError("No eligible training rows after applying the history window.")
     if args.model in ("lgbm", "ensemble"):
         print(f"Training LightGBM on {len(y):,} rows", flush=True)
-        lgbm = LGBMRegressor(
+        lgbm_params = dict(
             n_estimators=args.iterations, learning_rate=0.045, num_leaves=127,
             min_child_samples=80, colsample_bytree=0.85, subsample=0.85, subsample_freq=1,
             reg_lambda=1.0, n_jobs=args.threads, random_state=SEED, verbosity=-1,
             deterministic=True, force_col_wise=True,
         )
         residual = y - x_train.weekday_baseline.fillna(0)
-        lgbm.fit(x_train, residual, categorical_feature=CATEGORIES)
-        predictions["lightgbm"] = np.maximum(predictions["baseline"] + lgbm.predict(x_future), 0)
-        del lgbm
+        corrections = np.zeros(len(x_future))
+        if args.lgbm_by_family:
+            family_categories = [column for column in CATEGORIES if column != "family"]
+            family_train = x_train.drop(columns="family")
+            family_future = x_future.drop(columns="family")
+            print(f"  Fitting separate models for {x_future.family.nunique()} product families", flush=True)
+            for family in x_future.family.unique():
+                train_group = x_train.family.eq(family)
+                forecast_group = x_future.family.eq(family)
+                if not train_group.any():
+                    continue  # Keep the seasonal baseline for unseen families.
+                model = LGBMRegressor(**lgbm_params)
+                model.fit(family_train.loc[train_group], residual.loc[train_group],
+                          categorical_feature=family_categories)
+                corrections[forecast_group.to_numpy()] = model.predict(family_future.loc[forecast_group])
+        else:
+            model = LGBMRegressor(**lgbm_params)
+            model.fit(x_train, residual, categorical_feature=CATEGORIES)
+            corrections = model.predict(x_future)
+        predictions["lightgbm"] = np.maximum(predictions["baseline"] + corrections, 0)
     if args.model in ("catboost", "ensemble"):
         print(f"Training CatBoost on {len(y):,} rows", flush=True)
         cat = CatBoostRegressor(
@@ -194,15 +383,34 @@ def main():
     parser.add_argument("--threads", type=int, default=10)
     parser.add_argument("--folds", type=int, default=2)
     parser.add_argument("--no-promo", action="store_true", help="Exclude all promotion features for an ablation.")
+    parser.add_argument("--origin-features", action="store_true", help="Use recent sales available at each 16-day forecast origin.")
+    parser.add_argument("--article-features", action="store_true", help="Include origin features, past transactions and annual seasonality.")
+    parser.add_argument("--rossmann-features", action="store_true", help="Add promotion-conditioned weekday history and adjacent promotions to article features.")
+    parser.add_argument("--lgbm-by-family", action="store_true", help="Fit a separate LightGBM model for each product family.")
+    parser.add_argument("--retail-context", action="store_true", help="Add historical store activity and shared category demand to the Rossmann features.")
+    parser.add_argument("--repair-promotions", action="store_true", help="Repair unusual forecast-period promotion schedules using nearby same-weekday data.")
     parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
+    if args.repair_promotions and args.no_promo:
+        parser.error("--repair-promotions requires promotion features.")
+    if args.retail_context:
+        args.rossmann_features = True
+    if args.lgbm_by_family and args.model not in ("lgbm", "ensemble"):
+        parser.error("--lgbm-by-family requires --model lgbm or ensemble.")
     if min(args.history_days, args.iterations, args.threads) <= 0 or not 0 <= args.folds <= 6:
         parser.error("History, iterations and threads must be positive, with folds between zero and six.")
     if args.validate_only and not args.folds:
         parser.error("--validate-only requires at least one fold.")
 
     train, test, stores, oil, holidays, sample = read_inputs(args.data_dir)
-    auxiliary = stores, oil, holidays
+    transactions = None
+    if args.article_features or args.rossmann_features:
+        args.origin_features = True
+        transactions = pd.read_csv(
+            args.data_dir / "transactions.csv", parse_dates=["date"],
+            usecols=["date", "store_nbr", "transactions"],
+        )
+    auxiliary = stores, oil, holidays, transactions
     args.output_dir.mkdir(parents=True, exist_ok=True)
     save_validation(train, auxiliary, args)
     if args.validate_only:

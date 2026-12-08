@@ -47,16 +47,108 @@ conda run --no-capture-output -n cifar10_env python -u main.py --folds 0
 ## 模型与实验
 
 - 基线对 21、28、35 和 42 天前同一星期几的对数销量取平均。整个 16 天预测窗口都可以使用这些观测。
-- 模型使用 16 天以上的销量滞后、历史滚动统计、日期、门店、促销、节日和油价。特征生成会先移除验证窗口的销量，真实销量只用于评分。交易量只覆盖历史训练期，本项目未将其作为未来输入。
+- 基础模型使用 16 天以上的销量滞后、历史滚动统计、日期、门店、促销、节日和油价。特征生成会先移除验证窗口的销量，真实销量只用于评分。扩展模型仅使用预测起点及之前的门店交易量。
 - CatBoost 拟合 `log1p(sales)`，LightGBM 拟合对数销量与基线之间的差值。恢复到同一个对数尺度后平均两者的预测，再用 `expm1` 转回销量。对数空间 RMSE 与原销量的 RMSLE 等价。
 - 促销对照实验可在相同参数下增加 `--no-promo --validate-only --output-dir outputs-no-promo`，再比较同一窗口的 RMSLE，以及各类商品的预测误差。
 
 ## Kaggle 提交
 
-在竞赛 Notebook 中添加比赛数据，把 `main.py` 作为脚本带入 Notebook，例如将其内容写入一个以 `%%writefile /kaggle/working/main.py` 开头的代码单元。然后在单独的单元运行下列命令。若数据挂载路径不同，以 Notebook 的 Input 面板为准。
+优化版将每个 16 天窗口的销量特征统一截断在预测起点，并为 LightGBM 增加提前量、近期销量及可用的同星期销量。回测中，将新版 LightGBM 与原 CatBoost 在对数尺度上各按 50% 融合，两个窗口的 RMSLE 分别为 0.39114、0.41815，合并后为 0.40487。模型选择使用了这两个窗口，榜单成绩需单独验证。
+
+从头复现优化版时，在项目目录依次执行：
+
+```powershell
+conda run --no-capture-output -n cifar10_env python -u main.py --folds 0
+conda run --no-capture-output -n cifar10_env python -u main.py --model lgbm --folds 0 --output-dir outputs-lightgbm
+conda run --no-capture-output -n cifar10_env python -u main.py --model lgbm --origin-features --folds 0 --output-dir outputs-origin
+conda run -n cifar10_env python blend.py
+```
+
+最终文件是 `outputs-optimized/submission.csv`。已有同样配置生成的三个输入文件时，直接运行最后一行即可。Kaggle Notebook 上也可运行这套流程，将脚本放在同一目录下并在三次训练中指定同一个比赛数据目录。
+
+### 参考公开方案的扩展实验
+
+- [AndrewMe8211 的 Store Sales 实战](https://blog.csdn.net/weixin_43907802/article/details/122798776) 提供油价前向填充和多表整合思路。本项目已有油价前向填充和按适用范围构造的节假日特征。新增交易量时，按门店取预测起点当天和过去窗口的交易记录。
+- [哈密瓜Q 的 Store Sales 实战](https://blog.csdn.net/m0_53062159/article/details/147222220) 提供趋势、周期和残差建模思路。扩展版给原 LightGBM 残差模型加入年周期傅里叶项、近 7 天与近 28 天的销量趋势差。
+- [Gert Jacobusse 的 Rossmann 冠军说明](https://www.kaggle.com/competitions/rossmann-store-sales/writeups/gert-model-documentation-1st-place) 按门店、日期和促销条件汇总历史记录。这里对每个门店与商品类别，筛选预测起点前同星期且同促销状态的历史销量，同时加入已知的相邻日促销量。匹配记录较少时，销量估计向原同星期均值收缩。
+
+```powershell
+conda run --no-capture-output -n cifar10_env python -u main.py --model lgbm --article-features --output-dir outputs-articles
+conda run --no-capture-output -n cifar10_env python -u main.py --model lgbm --rossmann-features --output-dir outputs-rossmann
+conda run -n cifar10_env python blend.py --candidate-dir outputs-articles --output-dir outputs-articles-blend
+conda run -n cifar10_env python blend.py --candidate-dir outputs-rossmann --output-dir outputs-rossmann-blend
+```
+
+融合命令使用原版复现步骤里的 `outputs` 和 `outputs-lightgbm`，并保持各版本输出路径独立。在 Kaggle Notebook 里可按同一顺序执行，给每次训练传入相同的 `--data-dir`，最后将选定的 CSV 复制到 `/kaggle/working/submission.csv`。
+
+| 方案 | 7 月 15–30 日 | 7 月 31 日–8 月 15 日 | 合并 RMSLE |
+| --- | ---: | ---: | ---: |
+| 上一版融合 | 0.39114 | 0.41815 | 0.40487 |
+| CSDN 特征 LightGBM | 0.39245 | 0.40732 | 0.39996 |
+| CSDN 特征 LightGBM + 原 CatBoost | 0.39316 | 0.40651 | 0.39989 |
+| CSDN + Rossmann 特征 LightGBM | 0.39178 | 0.40461 | 0.39825 |
+| CSDN + Rossmann 特征 LightGBM + 原 CatBoost | 0.39292 | 0.40515 | 0.39908 |
+
+`outputs-rossmann/submission.csv` 是这一阶段得分最低的单模型提交，也是后续实验的全局基准。
+
+### 按商品类别建模与训练窗口对照
+
+参考[雨迹的 Store Sales 项目笔记](https://zhuanlan.zhihu.com/p/16483071406)，对现有 Rossmann 特征分别试验按商品类别拆分和缩短训练窗口。拆分实验为每个商品类别训练一个 LightGBM，学习该类别跨门店共享的销量规律。窗口实验保留单个全局模型，只选最后 365 天的目标行训练，同时保留更早历史以计算销量滞后特征。两个实验沿用同样的 16 天回测窗口和 RMSLE。
+
+```powershell
+conda run --no-capture-output -n cifar10_env python -u main.py --model lgbm --rossmann-features --lgbm-by-family --threads 4 --output-dir outputs-family
+conda run --no-capture-output -n cifar10_env python -u main.py --model lgbm --rossmann-features --history-days 365 --threads 6 --output-dir outputs-recent
+conda run -n cifar10_env python blend.py --reference-dir outputs-rossmann --candidate-dir outputs-recent --output-dir outputs-window-blend
+```
+
+### 门店活动与跨门店销量特征
+
+参考 [Store Sales - Neural Demand Forecasts](https://www.kaggle.com/code/rouaanaim/store-sales-neural-demand-forecasts) 中区分门店营业与销量强度、借用其他门店同品类历史的思路。这里用门店当日至少有一个品类实际售出作为历史活动代理，计算近期活动频率、活动日的商品销量及跨门店品类销量。所有销量统计截至各自的预测起点，模型仍使用 LightGBM。
+
+```powershell
+conda run --no-capture-output -n cifar10_env python -u main.py --model lgbm --retail-context --threads 6 --output-dir outputs-retail-context
+conda run -n cifar10_env python blend.py --reference-dir outputs-retail-context --candidate-dir outputs-family --output-dir outputs-family-retail
+```
+
+| 方案 | 7 月 15–30 日 | 7 月 31 日–8 月 15 日 | 合并 RMSLE |
+| --- | ---: | ---: | ---: |
+| 原全局模型，660 天 | 0.39178 | 0.40461 | 0.39825 |
+| 全局模型，365 天 | 0.39212 | 0.40671 | 0.39948 |
+| 365 天 + 660 天全局模型 | 0.39113 | 0.40439 | 0.39782 |
+| 33 个品类模型，660 天 | 0.39993 | 0.40308 | 0.40150 |
+| 品类模型 + 原全局模型 | 0.39149 | 0.39860 | 0.39506 |
+| 全局模型含门店活动特征 | 0.39050 | 0.40334 | 0.39698 |
+| 品类模型 + 全局模型含门店活动特征 | 0.39068 | 0.39808 | 0.39440 |
+
+首选 `outputs-family-retail/submission.csv`。两个窗口均参与模型比较，线上成绩以 Kaggle 实测为准。
+
+### 促销排期异常检查
+
+参考 [Neural Demand Forecasts](https://www.kaggle.com/code/rouaanaim/store-sales-neural-demand-forecasts) 的两类检测条件，检查全连锁促销数量异常集中，以及单店在前后两天均有促销时出现的孤立全零排期。可选参数 `--repair-promotions` 使用附近同星期几的已知促销排期中位数替换标记值。修正只作用于预测窗口，原始 CSV 和预测起点之前的训练行保留原值。替换时只用促销排期，销量标签不参与。
+
+```powershell
+conda run --no-capture-output -n cifar10_env python -u main.py --model lgbm --retail-context --repair-promotions --threads 6 --output-dir outputs-promo-repair
+conda run -n cifar10_env python blend.py --reference-dir outputs-promo-repair --candidate-dir outputs-family --output-dir outputs-family-promo-repair
+```
+
+上述命令只替换融合中的全局模型，另一半继续用原商品类别模型，便于对照这项预处理。实验提交文件位于 `outputs-family-promo-repair/submission.csv`。
+
+| 融合方案 | 7 月 15–30 日 | 7 月 31 日–8 月 15 日 | 合并 RMSLE |
+| --- | ---: | ---: | ---: |
+| 原始促销排期 | 0.390683 | 0.398076 | 0.394397 |
+| 修正促销排期 | 0.390563 | 0.397954 | 0.394276 |
+
+两段回测只修正了单店孤立全零排期。测试期还检测到 8 月 16 日全链 54 家门店的异常排期，以及 8 月 29 日一家门店的孤立全零排期。按相同规则扫描 2016 年至训练截止日，未发现全链异常实例，因此本地回测尚未验证全链修正的效果。线上对照时使用同一个品类模型和相同的融合权重。
+
+### 在 Kaggle Notebook 生成提交文件
+
+在竞赛 Notebook 中添加比赛数据，用 `%%writefile` 将 `main.py` 和 `blend.py` 保存到 `/kaggle/working/`。然后在单独的单元运行下列命令。若数据挂载路径不同，以 Notebook 的 Input 面板为准。
 
 ```python
-!python /kaggle/working/main.py --data-dir /kaggle/input/competitions/store-sales-time-series-forecasting --output-dir /kaggle/working --folds 0
+data_dir = "/kaggle/input/competitions/store-sales-time-series-forecasting"
+!python /kaggle/working/main.py --model lgbm --rossmann-features --lgbm-by-family --threads 4 --folds 0 --data-dir {data_dir} --output-dir /kaggle/working/outputs-family
+!python /kaggle/working/main.py --model lgbm --retail-context --threads 4 --folds 0 --data-dir {data_dir} --output-dir /kaggle/working/outputs-retail-context
+!python /kaggle/working/blend.py --reference-dir /kaggle/working/outputs-retail-context --candidate-dir /kaggle/working/outputs-family --output-dir /kaggle/working
 ```
 
 保存并运行版本，在 Notebook 的 Output 中选中 `submission.csv` 并提交比赛。保存 Kaggle 评分及榜单页面供课程报告使用。比赛说明见 [Kaggle Overview](https://www.kaggle.com/competitions/store-sales-time-series-forecasting/overview)。
@@ -67,7 +159,7 @@ conda run --no-capture-output -n cifar10_env python -u main.py --folds 0
 
 ```powershell
 git init -b main
-git add -- main.py requirements.txt README.md .gitignore
+git add -- main.py blend.py requirements.txt README.md .gitignore
 git diff --cached --stat
 git commit -m "Add Store Sales forecasting pipeline"
 git remote add origin https://github.com/YOUR-NAME/store-sales-forecasting.git
