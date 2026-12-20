@@ -1,4 +1,4 @@
-"""Train and validate Favorita sales forecasts, then write a Kaggle submission."""
+"""训练并回测门店销量预测模型，生成 Kaggle 提交文件。"""
 
 import argparse
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from catboost import CatBoostRegressor
-from lightgbm import LGBMRegressor
+from lightgbm import LGBMClassifier, LGBMRegressor
 
 
 ROOT = Path(__file__).resolve().parent
@@ -18,7 +18,7 @@ SEED = 42
 def read_inputs(directory):
     for filename in ("train", "test", "stores", "oil", "holidays_events", "sample_submission"):
         if not (directory / f"{filename}.csv").is_file():
-            raise FileNotFoundError(f"Missing {filename}.csv in {directory}. Set --data-dir.")
+            raise FileNotFoundError(f"{directory} 缺少 {filename}.csv，请用 --data-dir 指定数据目录。")
 
     def load_sales(name):
         return pd.read_csv(
@@ -36,7 +36,7 @@ def read_inputs(directory):
 
 
 def repair_promotion_schedule(rows, dates, cutoff):
-    """Repair suspect forecast-period promotions using only known schedules."""
+    """根据已知排期修复预测期的异常促销记录。"""
     stores = rows.index.get_level_values("store_nbr").unique()
     families = rows.index.get_level_values("family").unique()
     columns = pd.MultiIndex.from_product([stores, families], names=KEYS)
@@ -73,8 +73,8 @@ def repair_promotion_schedule(rows, dates, cutoff):
         neighbors = neighbors[observed_days[neighbors]]
         if flagged.any() and len(neighbors):
             repaired[day, flagged] = np.median(raw[neighbors][:, flagged, :], axis=0)
-            print(f"Promotion repair {dates[day].date()}: {flagged.sum()} stores "
-                  f"({'chain-wide' if whole_day else 'isolated blank'})", flush=True)
+            print(f"{dates[day].date()} 修复 {flagged.sum()} 家门店的促销排期"
+                  f"（{'全链异常' if whole_day else '单店孤立缺失'}）", flush=True)
 
     day_index = dates.get_indexer(rows.index.get_level_values("date"))
     series_index = columns.get_indexer(rows.index.droplevel("date"))
@@ -83,22 +83,26 @@ def repair_promotion_schedule(rows, dates, cutoff):
 
 def build_features(
     train, future, stores, oil, holidays, origin_features=False, transactions=None,
-    rossmann_features=False, retail_context=False, repair_promotions=False,
+    rossmann_features=False, retail_context=False, repair_promotions=False, store_activity_model=False,
 ):
     horizon = (future.date.max() - train.date.max()).days
     if not 1 <= horizon <= 16 or future.date.min() != train.date.max() + pd.Timedelta(days=1):
-        raise ValueError("Forecast dates must immediately follow training and span at most 16 days.")
+        raise ValueError("预测期须紧接训练期，且最多为 16 天。")
 
-    # Ignore any observed future sales, including actuals supplied during backtesting.
+    # 移除预测期真实销量，防止回测时泄漏标签。
     rows = pd.concat([train, future.drop(columns="sales", errors="ignore")], ignore_index=True)
     index_columns = ["date", *KEYS]
     rows = rows.set_index(index_columns).sort_index()
     dates = pd.date_range(rows.index.levels[0].min(), rows.index.levels[0].max())
     if len(dates) < 365:
-        raise ValueError("At least a year of history is needed.")
+        raise ValueError("需要至少一年的历史数据。")
     if repair_promotions:
         rows["onpromotion"] = repair_promotion_schedule(rows, dates, dates.get_loc(train.date.max()))
-    # Calendar reindexing keeps lag 21 equal to 21 days even across missing dates.
+    if store_activity_model:
+        rows["store_promo_families"] = rows.onpromotion.gt(0).groupby(
+            level=["date", "store_nbr"],
+        ).transform("sum")
+    # 补齐自然日，确保有缺失日期时仍按实际天数计算滞后。
     history = np.log1p(rows.sales.unstack(KEYS)).reindex(dates).astype("float32")
     times = dates.get_indexer(rows.index.get_level_values("date"))
     series = history.columns.get_indexer(rows.index.droplevel("date"))
@@ -124,8 +128,7 @@ def build_features(
 
     if origin_features:
         cutoff = dates.get_loc(train.date.max())
-        # Consecutive 16-day blocks end at the cutoff. Every row in a block
-        # uses the same origin, including the rows in the actual test block.
+        # 从截止日向前划分连续的 16 天窗口，窗口内的样本共用预测起点。
         lead = (times - cutoff - 1) % 16 + 1
         origin = times - lead
         valid_origin = origin >= 0
@@ -143,8 +146,7 @@ def build_features(
             add_at_origin(f"origin_mean_{window}", history.rolling(window, min_periods=1).mean())
         zero_days = history.eq(0).where(history.notna())
         add_at_origin("origin_zero_share_56", zero_days.rolling(56, min_periods=1).mean())
-        # For each target weekday, start with the nearest occurrence observable
-        # by the cutoff. E.g. lead 1 uses lag 7, while lead 16 uses lag 21.
+        # 选用截止日之前最近的同星期记录，第 1 天滞后 7 天，第 16 天滞后 21 天。
         weekday_lag = ((lead + 6) // 7) * 7
         oldest = times - weekday_lag - 21
         weekday_stats = np.zeros((4, len(times)), dtype=np.float32)
@@ -160,8 +162,7 @@ def build_features(
         features["origin_same_weekday_mean"] = weekday_mean
 
         if transactions is not None:
-            # Store transactions for the forecast dates are unavailable. Look
-            # up only values and summaries ending at the forecast origin.
+            # 预测期交易量未知，只统计预测起点以前的记录。
             store_ids = rows.index.get_level_values("store_nbr")
             counts = transactions.pivot(index="date", columns="store_nbr", values="transactions")
             counts = np.log1p(counts.reindex(index=dates, columns=store_ids.unique()))
@@ -224,7 +225,7 @@ def build_features(
                 )
                 matched_sum += np.where(eligible, past_sales, 0)
                 matched_days += eligible
-            # Shrink sparse matches toward the weekday-only average.
+            # 匹配样本越少，估计值越靠近同星期均值。
             features["promo_weekday_sales"] = (matched_sum + 2 * weekday_mean) / (matched_days + 2)
             features["promo_weekday_matches"] = matched_days
             for offset in (-1, 1):
@@ -279,21 +280,70 @@ def rmsle(actual, predicted_log):
     return float(np.sqrt(np.mean((np.log1p(actual) - predicted_log) ** 2)))
 
 
+def predict_store_activity(rows, train_mask, future_mask, args):
+    keys = ["date", "store_nbr"]
+    eligible = rows.loc[train_mask | future_mask]
+    # 预测窗口的真实销量已移除，对应的日销量合计为空。
+    daily_sales = eligible.groupby(keys).sales.max()
+    daily = eligible.drop_duplicates(keys).set_index(keys, drop=False)
+    observed = daily_sales.notna()
+    active = daily_sales.loc[observed].gt(0).astype("int8")
+    if active.empty:
+        raise ValueError("没有可用于训练营业状态分类器的门店日记录。")
+    categories = ["store_nbr", "cluster", "type", "city", "state"]
+    features = categories + [
+        "weekday", "monthday", "month", "month_end", "payday", "horizon",
+        "store_activity_28", "store_activity_84",
+    ]
+    features.extend(column for column in daily if column.startswith(("National_", "Regional_", "Local_")))
+    if not args.no_promo:
+        features.extend(["promo_store", "store_promo_families"])
+    daily_features = daily[features]
+    forecast_features = daily_features.loc[daily_sales.index[~observed]]
+    forecast_index = pd.MultiIndex.from_frame(rows.loc[future_mask, keys])
+    if active.nunique() < 2:
+        probability = pd.Series(float(active.mean()), index=forecast_features.index)
+    else:
+        print(f"使用 {len(active):,} 条门店日记录训练营业状态分类器，"
+              f"其中 {int(active.eq(0).sum()):,} 条无销量。", flush=True)
+        classifier = LGBMClassifier(
+            n_estimators=160, learning_rate=0.04, num_leaves=15, min_child_samples=40,
+            reg_lambda=5, n_jobs=args.threads, random_state=SEED,
+            verbosity=-1, deterministic=True, force_col_wise=True,
+        )
+        classifier.fit(daily_features.loc[active.index], active, categorical_feature=categories)
+        probability = pd.Series(
+            classifier.predict_proba(forecast_features)[:, 1], index=forecast_features.index,
+        )
+    probabilities = probability.reindex(forecast_index).to_numpy()
+    if not np.isfinite(probabilities).all():
+        raise ValueError("预测记录中缺少门店营业概率。")
+    return daily_sales, probabilities
+
+
 def forecasts(train, future, auxiliary, args):
     stores, oil, holidays, transactions = auxiliary
+    if args.model == "neural":
+        from demand import forecast_panel
+        return forecast_panel(train, future, stores, holidays, args, repair_promotion_schedule)
     rows = build_features(
         train, future, stores, oil, holidays,
         origin_features=args.origin_features, transactions=transactions,
         rossmann_features=args.rossmann_features and not args.no_promo,
         retail_context=args.retail_context,
         repair_promotions=args.repair_promotions,
+        store_activity_model=args.store_activity_model,
     )
     first_day = train.date.max() - pd.Timedelta(days=args.history_days - 1)
     train_mask = rows.sales.notna() & rows.date.ge(first_day) & rows.date.ge(rows.date.min() + pd.Timedelta(days=84))
     future_mask = rows.date.gt(train.date.max())
-    excluded = {"id", "sales", "date"}
+    excluded = {"id", "sales", "date", "store_promo_families"}
     if args.no_promo:
         excluded.update(["onpromotion", "promo_store", "promo_family"])
+    if args.store_activity_model:
+        daily_sales, activity = predict_store_activity(rows, train_mask, future_mask, args)
+        training_index = pd.MultiIndex.from_frame(rows.loc[train_mask, ["date", "store_nbr"]])
+        train_mask.loc[train_mask] = daily_sales.reindex(training_index).gt(0).to_numpy()
     columns = [column for column in rows if column not in excluded]
     x_train, x_future = rows.loc[train_mask, columns], rows.loc[future_mask, columns]
     y = np.log1p(rows.loc[train_mask, "sales"])
@@ -301,9 +351,9 @@ def forecasts(train, future, auxiliary, args):
     predictions = {"baseline": x_future.weekday_baseline.fillna(0).to_numpy()}
     del rows
     if y.empty:
-        raise ValueError("No eligible training rows after applying the history window.")
+        raise ValueError("历史窗口内没有可用的训练样本。")
     if args.model in ("lgbm", "ensemble"):
-        print(f"Training LightGBM on {len(y):,} rows", flush=True)
+        print(f"使用 {len(y):,} 条样本训练 LightGBM", flush=True)
         lgbm_params = dict(
             n_estimators=args.iterations, learning_rate=0.045, num_leaves=127,
             min_child_samples=80, colsample_bytree=0.85, subsample=0.85, subsample_freq=1,
@@ -316,12 +366,12 @@ def forecasts(train, future, auxiliary, args):
             family_categories = [column for column in CATEGORIES if column != "family"]
             family_train = x_train.drop(columns="family")
             family_future = x_future.drop(columns="family")
-            print(f"  Fitting separate models for {x_future.family.nunique()} product families", flush=True)
+            print(f"  为 {x_future.family.nunique()} 个商品品类分别训练模型", flush=True)
             for family in x_future.family.unique():
                 train_group = x_train.family.eq(family)
                 forecast_group = x_future.family.eq(family)
                 if not train_group.any():
-                    continue  # Keep the seasonal baseline for unseen families.
+                    continue  # 新品类沿用季节性基线预测。
                 model = LGBMRegressor(**lgbm_params)
                 model.fit(family_train.loc[train_group], residual.loc[train_group],
                           categorical_feature=family_categories)
@@ -331,15 +381,17 @@ def forecasts(train, future, auxiliary, args):
             model.fit(x_train, residual, categorical_feature=CATEGORIES)
             corrections = model.predict(x_future)
         predictions["lightgbm"] = np.maximum(predictions["baseline"] + corrections, 0)
+        if args.store_activity_model:
+            predictions["lightgbm"] *= activity
+            prediction_rows["p_store_active"] = activity
     if args.model in ("catboost", "ensemble"):
-        print(f"Training CatBoost on {len(y):,} rows", flush=True)
+        print(f"使用 {len(y):,} 条样本训练 CatBoost", flush=True)
         cat = CatBoostRegressor(
             iterations=args.iterations, depth=8, learning_rate=0.075, l2_leaf_reg=5,
             loss_function="RMSE", thread_count=args.threads, random_seed=SEED,
             verbose=False, allow_writing_files=False,
         )
-        # Integer category codes are stable within this feature table. Ordered source
-        # rows keep CatBoost's categorical processing in chronological order.
+        # 类别编码在整张表中保持一致，按时间顺序处理 CatBoost 类别特征。
         cat.set_params(has_time=True)
         cat.fit(x_train, y, cat_features=CATEGORIES)
         predictions["catboost"] = np.maximum(cat.predict(x_future), 0)
@@ -357,11 +409,11 @@ def save_validation(train, auxiliary, args):
         cutoff = train.date.max() - pd.Timedelta(days=16 * fold)
         past = train.loc[train.date.le(cutoff)]
         holdout = train.loc[train.date.gt(cutoff) & train.date.le(cutoff + pd.Timedelta(days=16))]
-        print(f"Backtest: {(cutoff + pd.Timedelta(days=1)).date()} to {holdout.date.max().date()}", flush=True)
+        print(f"回测期为 {(cutoff + pd.Timedelta(days=1)).date()} 至 {holdout.date.max().date()}", flush=True)
         result = forecasts(past, holdout, auxiliary, args).merge(
             holdout[["id", "store_nbr", "family", "sales"]], on="id", validate="one_to_one",
         )
-        model_columns = result.columns.difference(["id", "date", "store_nbr", "family", "sales"])
+        model_columns = result.columns.difference(["id", "date", "store_nbr", "family", "sales", "p_store_active"])
         for model in model_columns:
             score = rmsle(result.sales, result[model])
             print(f"  {model}: {score:.5f}", flush=True)
@@ -377,30 +429,46 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data" / "store-sales-time-series-forecasting")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "outputs")
-    parser.add_argument("--model", choices=["baseline", "lgbm", "catboost", "ensemble"], default="ensemble")
+    parser.add_argument("--model", choices=["baseline", "lgbm", "catboost", "ensemble", "neural"], default="ensemble")
+    parser.add_argument("--steps", type=int, default=4200, help="神经网络每个种子的训练步数")
+    parser.add_argument("--seeds", type=int, nargs="+", default=[42, 137], help="神经网络随机种子")
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto", help="神经网络训练设备")
     parser.add_argument("--history-days", type=int, default=660)
     parser.add_argument("--iterations", type=int, default=450)
     parser.add_argument("--threads", type=int, default=10)
     parser.add_argument("--folds", type=int, default=2)
-    parser.add_argument("--no-promo", action="store_true", help="Exclude all promotion features for an ablation.")
-    parser.add_argument("--origin-features", action="store_true", help="Use recent sales available at each 16-day forecast origin.")
-    parser.add_argument("--article-features", action="store_true", help="Include origin features, past transactions and annual seasonality.")
-    parser.add_argument("--rossmann-features", action="store_true", help="Add promotion-conditioned weekday history and adjacent promotions to article features.")
-    parser.add_argument("--lgbm-by-family", action="store_true", help="Fit a separate LightGBM model for each product family.")
-    parser.add_argument("--retail-context", action="store_true", help="Add historical store activity and shared category demand to the Rossmann features.")
-    parser.add_argument("--repair-promotions", action="store_true", help="Repair unusual forecast-period promotion schedules using nearby same-weekday data.")
+    parser.add_argument("--no-promo", action="store_true", help="去除促销特征，进行消融实验")
+    parser.add_argument("--origin-features", action="store_true", help="使用预测起点前的近期销量")
+    parser.add_argument("--article-features", action="store_true", help="加入预测起点、历史交易量和年度季节特征")
+    parser.add_argument("--rossmann-features", action="store_true", help="加入相似促销条件的同星期历史和相邻日促销特征")
+    parser.add_argument("--lgbm-by-family", action="store_true", help="为各品类单独训练 LightGBM")
+    parser.add_argument("--retail-context", action="store_true", help="加入门店营业历史和跨店品类需求")
+    parser.add_argument("--repair-promotions", action="store_true", help="使用邻近同星期排期修复预测期促销异常")
+    parser.add_argument("--store-activity-model", action="store_true", help="分别估计门店营业概率和营业时的销量")
     parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
+    if args.model == "neural":
+        if args.output_dir == ROOT / "outputs":
+            args.output_dir = ROOT / "outputs-neural"
+        if args.steps < 1 or len(set(args.seeds)) != len(args.seeds) or min(args.seeds) < 0:
+            parser.error("训练步数必须为正数，随机种子须为非负且互不重复的整数。")
+        if any([args.no_promo, args.origin_features, args.article_features, args.rossmann_features,
+                args.lgbm_by_family, args.retail_context, args.store_activity_model]):
+            parser.error("神经模型自带历史、促销和营业特征，请移除树模型专用选项。")
     if args.repair_promotions and args.no_promo:
-        parser.error("--repair-promotions requires promotion features.")
+        parser.error("修复排期需要启用促销特征。")
+    if args.store_activity_model:
+        if args.model != "lgbm" or args.lgbm_by_family:
+            parser.error("门店营业模型需要使用全局模型 --model lgbm。")
+        args.retail_context = True
     if args.retail_context:
         args.rossmann_features = True
     if args.lgbm_by_family and args.model not in ("lgbm", "ensemble"):
-        parser.error("--lgbm-by-family requires --model lgbm or ensemble.")
+        parser.error("分品类训练需要选择 --model lgbm 或 ensemble。")
     if min(args.history_days, args.iterations, args.threads) <= 0 or not 0 <= args.folds <= 6:
-        parser.error("History, iterations and threads must be positive, with folds between zero and six.")
+        parser.error("历史天数、迭代次数和线程数必须为正整数，回测窗口数须在 0 到 6 之间。")
     if args.validate_only and not args.folds:
-        parser.error("--validate-only requires at least one fold.")
+        parser.error("仅回测模式需要至少一个回测窗口。")
 
     train, test, stores, oil, holidays, sample = read_inputs(args.data_dir)
     transactions = None
@@ -416,18 +484,18 @@ def main():
     if args.validate_only:
         return
 
-    print("Fitting on competition training data", flush=True)
+    print("使用比赛训练集重新拟合模型", flush=True)
     result = forecasts(train, test, auxiliary, args)
     name = {"lgbm": "lightgbm"}.get(args.model, args.model)
     result["sales"] = np.expm1(result[name])
     submission = sample.merge(result[["id", "sales"]], on="id", how="left", validate="one_to_one")
     if len(submission) != len(test) or set(sample.id) != set(test.id):
-        raise ValueError("Sample submission IDs do not match test.csv.")
+        raise ValueError("提交模板与测试集的编号不一致。")
     if not (np.isfinite(submission.sales) & submission.sales.ge(0)).all():
-        raise ValueError("Submission contains missing, infinite, or negative sales.")
+        raise ValueError("提交文件存在缺失、无穷或负数销量。")
     path = args.output_dir / "submission.csv"
     submission.to_csv(path, index=False)
-    print(f"Wrote {path} ({len(submission):,} predictions)", flush=True)
+    print(f"已写入 {path}，共 {len(submission):,} 条预测。", flush=True)
 
 
 if __name__ == "__main__":

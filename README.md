@@ -1,5 +1,58 @@
 # Store Sales 门店销量预测
 
+## 七网络复现与多随机种子对照
+
+Kaggle 公开榜 RMSLE 越低越好。用户反馈直接运行 rouaanaim 的 [Store Sales - Neural Demand Forecasts](https://www.kaggle.com/code/rouaanaim/store-sales-neural-demand-forecasts) 得到 0.36998，上一版 outputs-hybrid 得到 0.37875。两项均为对应提交当时的线上成绩。以下新文件需分别提交后才能获得线上成绩。
+
+在实验作业目录运行：
+
+```powershell
+python neural_refit.py
+```
+
+此入口依赖本地原版笔记本 `参考/store-sales-neural-demand-forecasts.ipynb` 和原始比赛数据。先校验笔记本版本，再将其中的模型定义写到临时目录。网络架构、训练流程、营业概率模型、促销填补模型和固定品类权重均来自原作者。新增部分负责本地复现、独立随机种子训练、缓存与对数空间融合。课程报告需注明这些来源。
+
+- `outputs-refit/seeds_0/submission.csv` 使用原始种子重新训练七组网络，作为复现对照。不同运行平台可能产生数值差异。
+- `outputs-refit/seeds_0_1000/submission.csv` 额外训练七组网络，每个种子加 1000。两组共享营业概率和促销修复结果，先平均条件对数销量，再乘营业概率并还原销量。
+
+中断后可重新执行相同命令。已完成的网络预测按数据与笔记本版本缓存。新增种子可指定 `--offsets 0 1000 2000`。多种子平均用于减小随机波动，不能保证线上误差下降。
+
+## 统一修复促销排期的对照
+
+上一版混合模型只对神经网络修复排期。以下实验使用相同的排期修复规则重新拟合品类树，复用下文的 outputs-promo-repair 全局树和 outputs-neural 神经网络。末窗口 RMSLE 从 0.395302 降至 0.395124，线上成绩待验证。
+
+```powershell
+python main.py --model lgbm --rossmann-features --lgbm-by-family --repair-promotions --threads 4 --output-dir outputs-family-fixed
+python blend.py --hybrid --family-dir outputs-family-fixed --retail-dir outputs-promo-repair --output-dir outputs-hybrid-fixed
+```
+
+上一版混合预测与本地七网络复现预测的对数平方差之和为 322.86，8 月 16 日和 29 日占 50.7%。统一修复后平方差之和降至 187.58。这些数值衡量两种预测之间的差异，真实测试误差以排行榜为准。
+
+## 神经网络与树模型按品类融合
+
+首版混合提交文件为 `outputs-hybrid/submission.csv`。在本目录运行以下命令。本次使用 Windows 的 D:\python\python.exe，以及支持 CUDA 的 PyTorch。默认自动选择 GPU 或 CPU。
+
+```powershell
+python main.py --model neural --repair-promotions
+python blend.py --hybrid
+```
+
+第二条命令需要 outputs-family、outputs-retail-context、outputs-neural 三个目录中的 validation_predictions.csv 和 submission.csv。若缺少前两组本地结果，先按下文分品类和零售特征实验命令复现。三组结果应使用相同的原始数据和默认两个回测窗口。
+
+参考本地笔记本 Store Sales - Neural Demand Forecasts 的联合品类建模、营业概率和零销量分解思路。demand.py 用一个共享网络学习门店营业、营业时各品类成交、成交时对数销量三项。用全店当日总销量大于零近似营业状态。网络按门店同时预测所有品类，特征包括截至预测首日前的 7 日与 28 日历史、8 个同星期观测、与目标促销强度相近的历史销量和已知日历。促销异常沿用本项目的同星期中位数修复规则。每个窗口重新训练两个种子，各 4200 步。
+
+融合时先将全局与分品类 LightGBM 的对数销量等权平均。对每个品类，估计神经预测与树预测之间使历史对数平方误差最小的权重，限制在 0 到 1，并向全局权重收缩。用 7 月 15 至 30 日估计权重，7 月 31 日至 8 月 15 日评估。正式提交时用两个窗口共同重新估计权重。旧模型曾使用这两段数据比较方案，因此这里的结果属于历史回测。
+
+| 末窗口模型 | RMSLE |
+|---|---:|
+| 两组树模型等权融合 | 0.398076 |
+| 神经网络 | 0.405353 |
+| 分品类融合神经网络与树模型 | 0.395302 |
+
+outputs-hybrid/weights.csv 分列保存回测和正式提交时的神经网络权重。validation_log_predictions.csv 中的 sales 是原始真实销量，tree、neural 和 hybrid 均为对数销量。测试期 8 月 16 日的全链促销异常缺少同类历史样本，其修复效果仍需线上对照。
+
+## 树模型基线
+
 使用 Corporación Favorita 历史数据，预测未来 16 天每家门店、每个商品类别的日销量。使用 RMSLE 比较历史同星期基线、LightGBM、CatBoost 及两者的等权融合。
 
 ## 本地运行
@@ -120,7 +173,7 @@ conda run -n cifar10_env python blend.py --reference-dir outputs-retail-context 
 | 全局模型含门店活动特征 | 0.39050 | 0.40334 | 0.39698 |
 | 品类模型 + 全局模型含门店活动特征 | 0.39068 | 0.39808 | 0.39440 |
 
-首选 `outputs-family-retail/submission.csv`。两个窗口均参与模型比较，线上成绩以 Kaggle 实测为准。
+树模型对照文件为 `outputs-family-retail/submission.csv`。两个窗口均参与模型比较，线上成绩以 Kaggle 实测为准。
 
 ### 促销排期异常检查
 
@@ -139,6 +192,25 @@ conda run -n cifar10_env python blend.py --reference-dir outputs-promo-repair --
 | 修正促销排期 | 0.390563 | 0.397954 | 0.394276 |
 
 两段回测只修正了单店孤立全零排期。测试期还检测到 8 月 16 日全链 54 家门店的异常排期，以及 8 月 29 日一家门店的孤立全零排期。按相同规则扫描 2016 年至训练截止日，未发现全链异常实例，因此本地回测尚未验证全链修正的效果。线上对照时使用同一个品类模型和相同的融合权重。
+
+### 门店活动概率与条件销量实验
+
+开启 `--store-activity-model` 后，全局模型分两步预测。先用 LightGBM 分类器预测门店当天有任一品类产生销量的概率，作为营业活动的代理。分类器使用节假日、历史活动频率和促销排期。开启促销修正时，分类和销量模型使用同一份修正后的排期，避免把已标记的促销缺失误判成停业。然后用活动日训练全局销量模型。最终用活动概率乘以活动日预测的 `log1p(sales)`，再转回销量。品类模型和融合权重沿用促销修正版。参考 [Neural Demand Forecasts](https://www.kaggle.com/code/rouaanaim/store-sales-neural-demand-forecasts)。
+
+```powershell
+conda run --no-capture-output -n cifar10_env python -u main.py --model lgbm --store-activity-model --repair-promotions --threads 6 --output-dir outputs-store-activity-repaired
+conda run -n cifar10_env python blend.py --reference-dir outputs-store-activity-repaired --candidate-dir outputs-family --output-dir outputs-family-store-activity
+```
+
+回测预测文件包含 `p_store_active`，可以按门店和日期检查活动概率。实验提交文件为 `outputs-family-store-activity/submission.csv`。
+
+| 融合方案 | 7 月 15–30 日 | 7 月 31 日–8 月 15 日 | 合并 RMSLE |
+| --- | ---: | ---: | ---: |
+| 促销修正 | 0.390563 | 0.397954 | 0.394276 |
+| 活动分类器使用原始促销初版 | 0.391018 | 0.410452 | 0.400853 |
+| 活动分类器也使用修正后的促销 | 0.390993 | 0.398049 | 0.394537 |
+
+原始排期让分类器低估了回测中两家 8 月 1 日正常销售的门店，修正排期消除了这两次严重低估。合并回测仍以仅做促销修正的版本得分最低。
 
 ### 在 Kaggle Notebook 生成提交文件
 
@@ -159,7 +231,7 @@ data_dir = "/kaggle/input/competitions/store-sales-time-series-forecasting"
 
 ```powershell
 git init -b main
-git add -- main.py blend.py requirements.txt README.md .gitignore
+git add -- main.py demand.py blend.py requirements.txt README.md .gitignore
 git diff --cached --stat
 git commit -m "Add Store Sales forecasting pipeline"
 git remote add origin https://github.com/YOUR-NAME/store-sales-forecasting.git
