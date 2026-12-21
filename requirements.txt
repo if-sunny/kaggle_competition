@@ -1,5 +1,10 @@
+# 数据处理
 numpy>=1.24,<3
 pandas>=2.0,<3
+
+# 树模型
 lightgbm>=4.3,<5
 catboost>=1.2,<2
+
+# 神经网络
 torch>=2.1,<3
