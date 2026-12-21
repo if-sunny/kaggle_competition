@@ -1,9 +1,6 @@
 """用连续的历史窗口验证品类权重与分段权重，独立保存候选提交。"""
 import argparse
-import sys
-import tempfile
 from dataclasses import replace
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -198,10 +195,4 @@ if __name__ == "__main__":
         parser.error("窗口数量须为四至八，验证种子数须在一和正式种子数之间。")
     if len(set(args.offsets)) != len(args.offsets) or min(args.offsets) < 0:
         parser.error("种子偏移量须为互不重复的非负整数。")
-    with tempfile.TemporaryDirectory() as temp:
-        config = prepare(Path(temp))
-        sys.path.insert(0, temp)
-        try:
-            run(config, args)
-        finally:
-            sys.path.pop(0)
+    run(prepare(), args)

@@ -1,8 +1,6 @@
 """混合九网络销量预测，使用滚动回测选择时间卷积和门店图网络的融合权重。"""
 import argparse
 import hashlib
-import sys
-import json
 
 import numpy as np
 import pandas as pd
@@ -10,24 +8,7 @@ import torch
 
 from . import nine
 from experiments.adaptive import forecast_logs, historical_panel
-from neural_refit import ROOT, DATA, cache_root, NOTEBOOK, VERSION
-
-
-ORIGINAL = "0f084367dccf0eb57d272332ca0cf783f269ac27e2b5708338056d9fd1ef74db"
-
-
-def editable_config():
-    folder = ROOT / "reference_models"
-    sys.path.insert(0, str(folder))
-    config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
-    config["weights"] = np.asarray(config["weights"])
-    digest = hashlib.sha256()
-    for path in sorted([*folder.glob("*.py"), folder / "config.json"]):
-        digest.update(path.name.encode())
-        digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
-    if digest.hexdigest() == ORIGINAL and NOTEBOOK.exists() and hashlib.sha256(NOTEBOOK.read_bytes()).hexdigest() == VERSION:
-        return config, None
-    return config, digest
+from neural_refit import ROOT, DATA, cache_root, prepare
 
 
 def choose(history):
@@ -65,7 +46,7 @@ def run(config, args):
 
     torch.set_num_threads(2)
     panel = load_panel(DATA)
-    ref = cache_root(panel, config, args.source_hash)
+    ref = cache_root(panel, config)
     offsets = list(range(0, 5000, 1000))
     train, test, holidays = [pd.read_csv(DATA / name, parse_dates=["date"])
                              for name in ("train.csv", "test.csv", "holidays_events.csv")]
@@ -133,5 +114,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.extra_steps < 1:
         parser.error("训练步数必须为正整数。")
-    config, args.source_hash = editable_config()
-    run(config, args)
+    run(prepare(), args)

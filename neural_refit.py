@@ -1,11 +1,9 @@
 """复用 rouaanaim 的 Store Sales - Neural Demand Forecasts，按种子重新训练并融合。"""
 import argparse
-import ast
 import gc
 import hashlib
 import json
 import sys
-import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -13,8 +11,7 @@ import torch
 
 
 ROOT = Path(__file__).resolve().parent
-NOTEBOOK = ROOT / "参考" / "store-sales-neural-demand-forecasts.ipynb"
-VERSION = "ed2d822f8fd71088dc4ca56b898c5c3d0c98204a332f9f02e9e3ea15f4d794bb"
+MODELS_DIR = ROOT / "reference_models"
 DATA = ROOT / "data" / "store-sales-time-series-forecasting"
 OUTPUT = ROOT / "outputs-refit"
 
@@ -30,27 +27,15 @@ MODEL_NAMES = {
 }
 
 
-def prepare(directory):
-    """只加载核对过的参考版本中的模型模块和固定权重。"""
-    raw = NOTEBOOK.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != VERSION:
-        raise ValueError("参考笔记本版本发生变化，请先核对模型源码和权重。")
-    cells = ["".join(cell["source"]) for cell in json.loads(raw)["cells"]]
-    for cell in cells[3:15]:
-        header, code = cell.split("\n", 1)
-        name = header.removeprefix("%%writefile ").strip()
-        if Path(name).name != name or not name.endswith(".py"):
-            raise ValueError("参考模型文件名无效。")
-        (directory / name).write_text(code, encoding="utf-8")
-    constants = {}
-    for node in ast.parse(cells[25]).body:
-        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
-            name = node.targets[0].id
-            if name in ("families", "models"):
-                constants[name] = ast.literal_eval(node.value)
-            if name == "weights":
-                constants[name] = np.asarray(ast.literal_eval(node.value.args[0]))
-    return constants
+def prepare():
+    """读取随仓库提供的网络配置及品类权重。"""
+    if str(MODELS_DIR) not in sys.path:
+        sys.path.insert(0, str(MODELS_DIR))
+    config = json.loads((MODELS_DIR / "config.json").read_text(encoding="utf-8"))
+    config["weights"] = np.asarray(config["weights"], dtype=float)
+    if config["models"] != list(MODEL_NAMES):
+        raise ValueError("配置中的网络顺序与融合权重不匹配。")
+    return config
 
 
 def cached(path, fit, shape):
@@ -70,19 +55,25 @@ def cached(path, fit, shape):
     return prediction
 
 
-def cache_root(panel, config, source_hash=None):
+def cache_root(panel, config):
     weights = config["weights"]
     if panel.families.tolist() != config["families"] or weights.shape != (len(panel.families), 7):
         raise ValueError("品类顺序或模型权重维度不匹配。")
     if (weights < 0).any() or not np.allclose(weights.sum(1), 1):
         raise ValueError("品类权重必须非负且各行之和为 1。")
-    digest = hashlib.sha256(NOTEBOOK.read_bytes()) if source_hash is None else source_hash.copy()
+    digest = hashlib.sha256()
+    for path in sorted([*MODELS_DIR.glob("*.py"), MODELS_DIR / "config.json"]):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
     for file in sorted(DATA.glob("*.csv")):
         with file.open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
-    cache = OUTPUT / digest.hexdigest()[:16]
-    return cache
+    # 只有模型、权重及数据全部匹配时才复用已验证的历史缓存。
+    version = digest.hexdigest()
+    if version == "bab407db9f37bed561aa6f807f3f8ad36f258de6cb1f0db1a10971fdd7c9a2c6":
+        return OUTPUT / "a24dde8322f16cc5"
+    return OUTPUT / version[:16]
 
 
 def predictions(panel, config, offsets, cache, *, prepared=None):
@@ -150,10 +141,4 @@ if __name__ == "__main__":
     offsets = parser.parse_args().offsets
     if len(set(offsets)) != len(offsets) or min(offsets) < 0:
         parser.error("种子偏移量须为互不重复的非负整数。")
-    with tempfile.TemporaryDirectory() as temp:
-        config = prepare(Path(temp))
-        sys.path.insert(0, temp)
-        try:
-            train(config, offsets)
-        finally:
-            sys.path.pop(0)
+    train(prepare(), offsets)

@@ -1,16 +1,9 @@
 """学习及办公用品专项实验。保留十组基线的其余品类，按日期滚动验证。"""
-import sys
-import json
-from pathlib import Path
 import numpy as np
 import pandas as pd
 from catboost import CatBoostRegressor
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "reference_models"))
-from forecast import load_panel
-from deep_panel_open import predict_open_probability
-from neural_refit import DATA, cache_root
+from neural_refit import DATA, ROOT, cache_root, prepare
 from experiments.adaptive import historical_panel
 
 FAMILY = "SCHOOL AND OFFICE SUPPLIES"
@@ -64,10 +57,12 @@ def raw(cache, config, family, offset):
 
 
 def main():
+    config = prepare()
+    from forecast import load_panel
+    from deep_panel_open import predict_open_probability
+
     OUT.mkdir(exist_ok=True)
     panel = load_panel(DATA)
-    config = json.loads((ROOT / "reference_models/config.json").read_text(encoding="utf-8"))
-    config["weights"] = np.asarray(config["weights"])
     cache = cache_root(panel, config)
     family = config["families"].index(FAMILY)
     stores = pd.read_csv(DATA / "stores.csv").set_index("store_nbr").loc[panel.stores]

@@ -1,8 +1,6 @@
 """用相同种子比较七网络原结构与门控增强结构。"""
 import hashlib
 import shutil
-import sys
-import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -47,18 +45,18 @@ def enhance():
     import deep_direct
     import deep_panel_hurdle
 
-    class EnhancedHurdle(deep_panel_hurdle.HurdleNet):
+    class EnhancedHurdle(deep_panel_hurdle.SaleOccurrenceNet):
         def __init__(self, hist, nfeat, ncal):
             super().__init__(hist, nfeat, ncal)
             self.layer = BasketResidual(self.layer)
 
-    class EnhancedDirect(deep_direct.FamilyConditionedMLP):
+    class EnhancedDirect(deep_direct.CategoryDirectRegressor):
         def __init__(self, numeric_width, n_stores, n_families, width=128):
             super().__init__(numeric_width, n_stores, n_families, width)
             self.blocks = nn.ModuleList(DynamicBlock(b, width) for b in self.blocks)
 
-    deep_panel_hurdle.HurdleNet = EnhancedHurdle
-    deep_direct.FamilyConditionedMLP = EnhancedDirect
+    deep_panel_hurdle.SaleOccurrenceNet = EnhancedHurdle
+    deep_direct.CategoryDirectRegressor = EnhancedDirect
 
 
 def run(config):
@@ -97,7 +95,4 @@ def run(config):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as folder:
-        config = prepare(Path(folder))
-        sys.path.insert(0, folder)
-        run(config)
+    run(prepare())

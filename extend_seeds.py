@@ -1,7 +1,4 @@
 """复用已有预测，在 outputs-twenty 下分别保存 10、15 和 20 组种子的结果。"""
-import sys
-import tempfile
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -39,7 +36,4 @@ def run(config):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as folder:
-        config = prepare(Path(folder))
-        sys.path.insert(0, folder)
-        run(config)
+    run(prepare())

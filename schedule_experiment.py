@@ -1,9 +1,6 @@
 """固定十组销量种子，独立检验促销排期和营业概率的五种子融合。"""
 import hashlib
-import sys
-import tempfile
 from dataclasses import replace
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -103,7 +100,4 @@ def run(config):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as temp:
-        config = prepare(Path(temp))
-        sys.path.insert(0, temp)
-        run(config)
+    run(prepare())

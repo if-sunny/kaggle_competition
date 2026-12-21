@@ -51,7 +51,7 @@ python main.py --model baseline --folds 1 --output-dir outputs-baseline
 
 ### 复现最佳提交
 
-按[依赖说明](SOURCES.md)准备指定版本的笔记本，依次运行下面两条命令。
+模型和权重配置已放在 `reference_models/`。安装依赖并准备好比赛数据后，在仓库根目录依次运行以下命令。
 
 ```bash
 python neural_refit.py --offsets 0 1000 2000 3000 4000 5000 6000 7000 8000 9000
