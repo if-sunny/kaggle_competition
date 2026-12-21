@@ -28,3 +28,5 @@ seven.py 负责训练、滚动验证和融合，demand.py 提供历史特征、�
 DemandNet 拆分营业、售出和销量，WindowGate 学习历史窗口比例。其余五个网络共享输入和残差输出结构，分别通过乘积、全店池化、品类注意力、跨尺度 GRU 和促销门控建模。各模型独立初始化和训练。用全店销量大于零近似营业，可能误判真实营业状态。
 
 先平均七个对数预测，再按预测远近、销量稀疏性和促销偏离程度分成八组。使用之前窗口的残差学习相似日与跨店趋势的非负系数，总和不超过 0.4。首窗仅积累误差。后两窗均有改善才采用修正，否则保留均值。validation.csv 给出各网络和融合的 RMSLE，越低越好。weights.csv 记录系数。submission.csv 为推荐提交。方案选择用过的回测结果不能代替最终独立测试。
+
+研究思路参考 rouaanaim 的 [Store Sales - Neural Demand Forecasts](https://www.kaggle.com/code/rouaanaim/store-sales-neural-demand-forecasts)。
