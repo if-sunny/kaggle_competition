@@ -1,3 +1,5 @@
+"""分别估计售出概率与售出时的销量，支持按促销强度匹配历史样本。"""
+
 import argparse
 
 import json

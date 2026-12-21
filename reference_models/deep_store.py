@@ -1,3 +1,5 @@
+"""联合预测同一门店各品类的销量，共享门店层面的信息。"""
+
 import argparse
 
 import json

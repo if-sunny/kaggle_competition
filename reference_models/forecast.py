@@ -1,3 +1,5 @@
+"""按日期、门店和品类对齐比赛数据，按提交模板的编号顺序写出预测。"""
+
 import argparse
 
 import hashlib

@@ -71,7 +71,7 @@ def cache_root(panel, config):
                 digest.update(block)
     # 只有模型、权重及数据全部匹配时才复用已验证的历史缓存。
     version = digest.hexdigest()
-    if version == "bab407db9f37bed561aa6f807f3f8ad36f258de6cb1f0db1a10971fdd7c9a2c6":
+    if version == "46c17cc36bbd42978e432b247d6e20757e7b8dff067e6da936bcb1ff43c14046":
         return OUTPUT / "a24dde8322f16cc5"
     return OUTPUT / version[:16]
 

@@ -1,3 +1,5 @@
+"""用门店当天是否售出商品近似营业状态，估计预测期内每天的营业概率。"""
+
 import argparse
 
 import json

@@ -1,3 +1,5 @@
+"""按门店与品类提取历史统计量，直接预测未来每天的对数销量。"""
+
 import argparse
 
 import json

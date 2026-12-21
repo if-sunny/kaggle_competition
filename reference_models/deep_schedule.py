@@ -1,3 +1,5 @@
+"""根据相邻日期和同类门店的排期估计异常日期的促销商品数。"""
+
 from dataclasses import replace
 
 import numpy as np

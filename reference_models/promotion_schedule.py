@@ -1,3 +1,5 @@
+"""识别全链异常和单店促销空白，提供同星期排期估计。"""
+
 from dataclasses import replace
 
 import numpy as np

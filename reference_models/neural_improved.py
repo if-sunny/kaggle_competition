@@ -1,3 +1,5 @@
+"""计算日历特征、滚动统计量和同星期历史特征。"""
+
 import argparse
 
 from pathlib import Path

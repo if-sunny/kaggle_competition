@@ -1,3 +1,5 @@
+"""在同一品类的门店之间传递信息，学习不同历史窗口的组合权重。"""
+
 import argparse
 
 import json

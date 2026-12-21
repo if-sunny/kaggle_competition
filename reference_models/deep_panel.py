@@ -1,3 +1,5 @@
+"""联合估计门店客流、品类季节性和促销对销量的影响。"""
+
 import argparse
 
 import json

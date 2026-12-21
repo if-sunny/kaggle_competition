@@ -1,3 +1,5 @@
+"""结合日历预测和近期销售偏差，调整各品类的需求水平。"""
+
 import argparse
 
 import json

@@ -1,3 +1,5 @@
+"""用日历、促销和历史销量估计门店各品类随时间变化的需求水平。"""
+
 import argparse
 
 import json
