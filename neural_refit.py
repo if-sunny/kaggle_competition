@@ -145,7 +145,8 @@ def train(config, offsets):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--offsets", nargs="+", type=int, default=[0, 1000], help="依次累加的随机种子偏移量")
+    parser.add_argument("--offsets", nargs="+", type=int, default=[0, 1000],
+                        help="每组分别在网络初始种子上加此偏移量，默认运行 0 和 1000 两组")
     offsets = parser.parse_args().offsets
     if len(set(offsets)) != len(offsets) or min(offsets) < 0:
         parser.error("种子偏移量须为互不重复的非负整数。")

@@ -1,10 +1,12 @@
-"""保持十组基线的网络与排期修复不变，增量生成十五和二十组预测。"""
+"""复用已有预测，在 outputs-twenty 下分别保存 10、15 和 20 组种子的结果。"""
 import sys
 import tempfile
 from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import torch
+
 from neural_refit import prepare, predictions, cache_root, DATA, ROOT
 
 
