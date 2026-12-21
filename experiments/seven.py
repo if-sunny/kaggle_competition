@@ -10,10 +10,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from demand import History, DemandNet, WindowGate, predict
-from experts import signals, learn, correct
+from experiments.demand import History, DemandNet, WindowGate, predict
+from experiments.experts import signals, learn, correct
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "store-sales-time-series-forecasting"
 
 
@@ -119,7 +119,7 @@ def prepare(train, future, stores, holidays, days):
 def run(args):
     torch.set_num_threads(2)
     digest = hashlib.sha256()
-    for path in [Path(__file__), ROOT / "demand.py", ROOT / "experts.py", *sorted(DATA.glob("*.csv"))]:
+    for path in [Path(__file__), ROOT / "experiments" / "demand.py", ROOT / "experiments" / "experts.py", *sorted(DATA.glob("*.csv"))]:
         with path.open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)

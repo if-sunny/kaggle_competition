@@ -61,7 +61,7 @@ def evaluate(x, y, prior, dates, samples=None):
             err = blend(x[i], w) - y[i]
             rows.append(dict(start=dates[i], model=name, rmsle=np.sqrt(np.mean(err ** 2))))
         if samples:
-            from experts import learn, correct
+            from experiments.experts import learn, correct
             base = (x * prior).sum(-1)
             coef = learn(samples[:i], y[:i] - base[:i])
             err = correct(base[i], samples[i], coef) - y[i]
@@ -133,7 +133,7 @@ def run(config, args):
     tag = "_".join(map(str, offsets))
     out = ROOT / "outputs-adaptive" / cache.name / f"folds{args.folds}_cv{len(cv)}_seeds_{tag}"
     if args.experts:
-        from experts import signals, learn, correct
+        from experiments.experts import signals, learn, correct
         out = out / "experts"
     out.mkdir(parents=True, exist_ok=True)
     if args.promo_check:

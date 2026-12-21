@@ -7,9 +7,9 @@ import pandas as pd
 import torch
 from torch import nn
 from torch.nn import functional as F
-import seven
-from seven import ROOT, DATA, MODELS, prepare
-from experts import signals, learn, correct
+from . import seven
+from experiments.seven import ROOT, DATA, MODELS, prepare
+from experiments.experts import signals, learn, correct
 
 
 def adjacency(stores, ids):
@@ -140,7 +140,7 @@ def fit(hist, stores, args, graph, device):
 def run(args):
     torch.set_num_threads(2)
     digest = hashlib.sha256()
-    for path in [ROOT / "seven.py", ROOT / "demand.py", ROOT / "experts.py", *sorted(DATA.glob("*.csv"))]:
+    for path in [ROOT / "experiments" / "seven.py", ROOT / "experiments" / "demand.py", ROOT / "experiments" / "experts.py", *sorted(DATA.glob("*.csv"))]:
         with path.open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
@@ -152,7 +152,7 @@ def run(args):
     if not all((cache / f"{d.date()}_{m.__name__}.npy").exists() for d in dates for m in MODELS):
         print("先补齐七网络缺少的预测", flush=True)
         seven.run(args)
-    digest.update((ROOT / "nine.py").read_bytes())
+    digest.update((ROOT / "experiments" / "nine.py").read_bytes())
     out = ROOT / "outputs-nine" / cache.name / f"{digest.hexdigest()[:8]}_{args.extra_steps}"
     report = out / f"folds_{args.folds}"
     report.mkdir(parents=True, exist_ok=True)

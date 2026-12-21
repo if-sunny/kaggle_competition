@@ -6,12 +6,12 @@ import numpy as np
 import pandas as pd
 from catboost import CatBoostRegressor
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "reference_models"))
 from forecast import load_panel
 from deep_panel_open import predict_open_probability
 from neural_refit import DATA, cache_root
-from adaptive import historical_panel
+from experiments.adaptive import historical_panel
 
 FAMILY = "SCHOOL AND OFFICE SUPPLIES"
 OUT = ROOT / "outputs-school"

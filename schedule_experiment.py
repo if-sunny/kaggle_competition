@@ -56,7 +56,13 @@ def run(config):
 
     original = opening(2026)
     expected = np.expm1(conditional * original[:, :, None]).reshape(panel.horizon, -1)
-    actual = pd.read_csv(ROOT / "outputs-twenty/submission_10.csv").set_index("id")
+    group = "seeds_" + "_".join(map(str, offsets))
+    baseline = cache.parent / group / "submission.csv"
+    if not baseline.exists():
+        baseline = ROOT / "outputs-twenty/submission_10.csv"
+    if not baseline.exists():
+        raise FileNotFoundError("请先按 README 中的十组种子命令生成基线文件。")
+    actual = pd.read_csv(baseline).set_index("id")
     if not np.allclose(expected[panel.test_days, panel.test_series],
                        actual.loc[panel.test_ids, "sales"], rtol=1e-6, atol=1e-6):
         raise ValueError("十组预测未复现基线，停止实验。")

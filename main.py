@@ -324,7 +324,7 @@ def predict_store_activity(rows, train_mask, future_mask, args):
 def forecasts(train, future, auxiliary, args):
     stores, oil, holidays, transactions = auxiliary
     if args.model == "neural":
-        from demand import forecast_panel
+        from experiments.demand import forecast_panel
         return forecast_panel(train, future, stores, holidays, args, repair_promotion_schedule)
     rows = build_features(
         train, future, stores, oil, holidays,

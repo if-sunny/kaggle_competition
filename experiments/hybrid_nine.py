@@ -8,8 +8,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-import nine
-from adaptive import forecast_logs, historical_panel
+from . import nine
+from experiments.adaptive import forecast_logs, historical_panel
 from neural_refit import ROOT, DATA, cache_root, NOTEBOOK, VERSION
 
 
@@ -72,12 +72,12 @@ def run(config, args):
     stores = pd.read_csv(DATA / "stores.csv")
     # 与独立九网络版本共用新增模型缓存，不需要训练独立七网络。
     digest = hashlib.sha256()
-    for path in [ROOT / "seven.py", ROOT / "demand.py", ROOT / "experts.py", *sorted(DATA.glob("*.csv"))]:
+    for path in [ROOT / "experiments" / "seven.py", ROOT / "experiments" / "demand.py", ROOT / "experiments" / "experts.py", *sorted(DATA.glob("*.csv"))]:
         with path.open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
     key = f"{digest.hexdigest()[:10]}_{args.days}_4200_{args.seed}"
-    digest.update((ROOT / "nine.py").read_bytes())
+    digest.update((ROOT / "experiments" / "nine.py").read_bytes())
     folder = ROOT / "outputs-nine" / key / f"{digest.hexdigest()[:8]}_{args.extra_steps}"
     folder.mkdir(parents=True, exist_ok=True)
     out = ROOT / "outputs-hybrid-nine" / ref.name / key / folder.name / f"cv{args.cv_seeds}"
