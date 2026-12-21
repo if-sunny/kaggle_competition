@@ -17,6 +17,6 @@
 ## 补充实验顺序
 
 1. 运行 `python extend_seeds.py` 生成 10、15 和 20 组预测以及网络缓存。
-2. 运行 `python adaptive.py` 生成四个历史窗口的首组预测和本地验证表。
-3. 前两步完成后可运行 `python school.py`。历史验证仅评价学习及办公用品，二十组稳健融合的线上结果单独记录。
+2. 运行 `python -m experiments.adaptive` 生成四个历史窗口的首组预测和本地验证表。
+3. 前两步完成后可运行 `python -m experiments.school`。历史验证仅评价学习及办公用品，二十组稳健融合的线上结果单独记录。
 4. 第一步完成后也可直接运行 `python schedule_experiment.py`。该脚本会先核对十组基线，再输出营业概率、排期修复和联合实验三份预测。
