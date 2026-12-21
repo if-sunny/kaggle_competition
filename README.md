@@ -41,30 +41,16 @@ holidays_events.csv     sample_submission.csv
 
 使用历史交易量特征时还需放入 `transactions.csv`。
 
-### 先跑一次基线
+### 复现最佳提交（RMSLE 0.36912）
 
-```bash
-python main.py --model baseline --folds 1 --output-dir outputs-baseline
-```
-
-检查 `outputs-baseline/validation_scores.csv`。在 2017 年 7 月 31 日至 8 月 15 日的历史窗口，同星期基线的本地 RMSLE 约为 0.55292。这个分数只用于核对运行结果。
-
-### 复现最佳提交
-
-模型和权重配置已放在 `reference_models/`。安装依赖并准备好比赛数据后，在仓库根目录依次运行以下命令。
+在仓库根目录依次运行以下两条命令。
 
 ```bash
 python neural_refit.py --offsets 0 1000 2000 3000 4000 5000 6000 7000 8000 9000
 python schedule_experiment.py
 ```
 
-第一步训练十组销量模型，第二步比较营业概率和促销修复的不同组合。结果在 `outputs-schedule/<版本目录>/` 下。
-
-| 文件 | 五种子融合用在哪一步 |
-|---|---|
-| `submission_promo5.csv` | 促销排期修复 |
-| `submission_open5.csv` | 营业概率估计 |
-| `submission_both5.csv` | 两者都用 |
+运行完成后，将 `outputs-schedule/<版本目录>/submission_promo5.csv` 提交至 Kaggle。
 
 ## 其他实验
 
