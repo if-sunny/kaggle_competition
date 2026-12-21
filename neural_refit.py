@@ -39,7 +39,8 @@ def prepare():
 
 
 def cached(path, fit, shape):
-    if path.exists():
+    from_cache = path.exists()
+    if from_cache:
         prediction = np.load(path, allow_pickle=False)
     else:
         key, seed_offset = path.stem.rsplit("_", 1)
@@ -48,7 +49,7 @@ def cached(path, fit, shape):
         gc.collect()
     if prediction.shape != shape or not np.isfinite(prediction).all() or prediction.min() < 0:
         raise ValueError(f"{path.name} 预测异常，请检查数据或模型。")
-    if not path.exists():
+    if not from_cache:
         tmp = path.with_suffix(".tmp.npy")
         np.save(tmp, prediction)
         tmp.replace(path)

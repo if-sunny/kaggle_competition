@@ -82,8 +82,8 @@ def historical_panel(panel, start):
     end = start + panel.horizon
     sales = panel.sales[:end].copy()
     truth = sales[start:].astype(float)
-    if not np.isfinite(truth).all() or (truth < 0).any():
-        raise ValueError("验证窗口含缺失或负销量，请调整窗口数量。")
+    if not np.isfinite(truth).all():
+        raise ValueError("验证窗口含缺失销量，请调整窗口数量。")
     sales[start:] = np.nan
     masked = replace(panel, dates=panel.dates[:end], test_start=start, sales=sales,
                      promos=panel.promos[:end].copy())

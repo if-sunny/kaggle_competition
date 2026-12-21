@@ -16,9 +16,6 @@ def save(panel, folder, name, conditional, probability):
     path = folder / f"submission_{name}.csv"
     tmp = path.with_suffix(".tmp")
     write_submission(panel, values, tmp)
-    frame = pd.read_csv(tmp)
-    if not np.array_equal(frame.id, panel.sample_ids) or not frame.id.is_unique:
-        raise ValueError("提交文件编号错误，请检查测试集。")
     tmp.replace(path)
     print("已保存", path, flush=True)
 

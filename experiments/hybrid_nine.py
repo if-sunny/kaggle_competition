@@ -25,15 +25,16 @@ def extra(hist, stores, args, folder, date, shape):
     values = []
     for name in ("TCN", "GNN"):
         path = folder / f"{date}_{name}.npy"
-        print(date, name, "读取缓存" if path.exists() else "开始训练", flush=True)
-        if path.exists():
+        from_cache = path.exists()
+        print(date, name, "读取缓存" if from_cache else "开始训练", flush=True)
+        if from_cache:
             v = np.load(path, allow_pickle=False)
         else:
             device = "cuda" if torch.cuda.is_available() else "cpu"
             v = nine.fit(hist, stores, args, name == "GNN", device)
         if v.shape != shape or not np.isfinite(v).all() or v.min() < 0:
             raise ValueError(f"{name} 的预测异常。")
-        if not path.exists():
+        if not from_cache:
             tmp = path.with_suffix(".tmp.npy")
             np.save(tmp, v)
             tmp.replace(path)
