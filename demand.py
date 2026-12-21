@@ -118,7 +118,32 @@ class DemandNet(nn.Module):
         return opening, sale, F.softplus(base + adjustment)
 
 
-def predict(history, days, steps, seed, device):
+class WindowGate(nn.Module):
+    """按日期、门店和品类选择历史窗口，并学习促销等因素带来的偏差。"""
+
+    def __init__(self, stores, families, features, calendar):
+        super().__init__()
+        self.store = nn.Embedding(stores, 10)
+        self.family = nn.Embedding(families, 14)
+        self.context = nn.Sequential(nn.Linear(calendar + 10, 48), nn.SiLU())
+        self.opening = nn.Linear(48, 1)
+        self.local = nn.Linear(features + 14, 48)
+        self.gate = nn.Sequential(nn.SiLU(), nn.Linear(48, 32), nn.SiLU(), nn.Linear(32, 5))
+
+    def forward(self, x, calendar, store):
+        context = self.context(torch.cat([calendar, self.store(store)], dim=-1))
+        category = self.family.weight.expand(len(store), -1, -1)
+        local = self.local(torch.cat([x, category], dim=-1))
+        scores = self.gate(local + context[:, None])
+        # 依次取近七日、近二十八日、同星期、同星期促销匹配的营业日均值。
+        levels = x[..., [6, 9, 12, 15]]
+        base = (levels * scores[..., :4].softmax(-1)).sum(-1)
+        # 使用平滑非负函数，避免销量接近零时梯度直接消失。
+        demand = F.softplus(base + scores[..., 4], beta=5)
+        return self.opening(context), demand
+
+
+def predict(history, days, steps, seed, device, gated=False, factory=None):
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
     start = max(71, history.cutoff - days)
@@ -135,20 +160,28 @@ def predict(history, days, steps, seed, device):
     del chunks
     truth = torch.as_tensor(history.logs[target, store], device=device)
     opened = torch.as_tensor(history.opened[target, store, None], device=device).float()
-    model = DemandNet(len(history.stores), len(history.families),
+    network = factory or (WindowGate if gated else DemandNet)
+    model = network(len(history.stores), len(history.families),
                       inputs[0].shape[2], inputs[1].shape[1]).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.002, weight_decay=0.005)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, steps, eta_min=0.0001)
     for step in range(steps):
         idx = torch.randint(len(target), (128,), device=device)
-        opening, sale, size = model(*(v[idx] for v in inputs))
+        opening, *heads = model(*(v[idx] for v in inputs))
         actual, active = truth[idx], opened[idx]
-        sold = (actual > 0).float()
-        expected = sale.sigmoid() * size
         loss = F.binary_cross_entropy_with_logits(opening, active)
-        incidence = F.binary_cross_entropy_with_logits(sale, sold, reduction="none")
-        loss = loss + (active * ((expected - actual).square() + 0.3 * incidence
-                                + 0.4 * sold * (size - actual).square())).mean()
+        if gated:
+            # 直接优化对数销量误差，并辅助学习营业条件下的销售水平。
+            demand = heads[0]
+            loss = 0.2 * loss + (opening.sigmoid() * demand - actual).square().mean()
+            loss = loss + 0.3 * (active * (demand - actual).square()).mean()
+        else:
+            sale, size = heads
+            sold = (actual > 0).float()
+            expected = sale.sigmoid() * size
+            incidence = F.binary_cross_entropy_with_logits(sale, sold, reduction="none")
+            loss = loss + (active * ((expected - actual).square() + 0.3 * incidence
+                                    + 0.4 * sold * (size - actual).square())).mean()
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         optimizer.step()
@@ -161,8 +194,9 @@ def predict(history, days, steps, seed, device):
     future = history.features(target, store, np.full_like(target, history.cutoff))
     model.eval()
     with torch.no_grad():
-        opening, sale, size = model(*(torch.as_tensor(v, device=device) for v in future))
-        result = opening.sigmoid() * sale.sigmoid() * size
+        opening, *heads = model(*(torch.as_tensor(v, device=device) for v in future))
+        demand = heads[0] if gated else heads[0].sigmoid() * heads[1]
+        result = opening.sigmoid() * demand
     return result.cpu().numpy().ravel()
 
 
@@ -190,7 +224,7 @@ def forecast_panel(train, future, stores, holidays, args, repair):
     results = []
     for seed in args.seeds:
         print(f"预测起点 {days[0].date()}，设备 {device}，种子 {seed}", flush=True)
-        results.append(predict(history, args.history_days, args.steps, seed, device))
+        results.append(predict(history, args.history_days, args.steps, seed, device, args.gated))
     values = np.mean(results, axis=0)
     keys = history.index[-len(values):]
     result = rows.loc[keys, ["id"]].reset_index()[["id", "date"]]

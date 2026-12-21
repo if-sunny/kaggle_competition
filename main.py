@@ -431,6 +431,7 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=ROOT / "outputs")
     parser.add_argument("--model", choices=["baseline", "lgbm", "catboost", "ensemble", "neural"], default="ensemble")
     parser.add_argument("--steps", type=int, default=4200, help="神经网络每个种子的训练步数")
+    parser.add_argument("--gated", action="store_true", help="使用独立的多窗口门控销量模型")
     parser.add_argument("--seeds", type=int, nargs="+", default=[42, 137], help="神经网络随机种子")
     parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto", help="神经网络训练设备")
     parser.add_argument("--history-days", type=int, default=660)
@@ -447,9 +448,11 @@ def main():
     parser.add_argument("--store-activity-model", action="store_true", help="分别估计门店营业概率和营业时的销量")
     parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
+    if args.gated and args.model != "neural":
+        parser.error("多窗口门控模型需要指定 --model neural。")
     if args.model == "neural":
         if args.output_dir == ROOT / "outputs":
-            args.output_dir = ROOT / "outputs-neural"
+            args.output_dir = ROOT / ("outputs-gated" if args.gated else "outputs-neural")
         if args.steps < 1 or len(set(args.seeds)) != len(args.seeds) or min(args.seeds) < 0:
             parser.error("训练步数必须为正数，随机种子须为非负且互不重复的整数。")
         if any([args.no_promo, args.origin_features, args.article_features, args.rossmann_features,
